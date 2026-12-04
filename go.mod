@@ -8,7 +8,7 @@ require (
 	github.com/zekihan/go-commons v1.4.2
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
