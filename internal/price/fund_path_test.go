@@ -116,7 +116,10 @@ func garantiTestHandler(t *testing.T, code, currency string) http.Handler {
 				t.Errorf("unexpected request: %v", payload)
 			}
 			// Garanti wraps the JSON object in a JSON string.
-			_ = json.NewEncoder(w).Encode(`{"data":{"Close":1.1392477517637816}}`)
+			err = json.NewEncoder(w).Encode(`{"data":{"Close":1.1392477517637816}}`)
+			if err != nil {
+				t.Error(err)
+			}
 		case "/fon-getirileri":
 			_, _ = fmt.Fprintf(
 				w,
