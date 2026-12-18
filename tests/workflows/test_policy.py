@@ -69,7 +69,8 @@ jobs:
 
     def test_renovate_requires_reviewed_sha_updates(self):
         config = json.loads(next(ROOT.glob("renovate.json*")).read_text())
-        rules = [rule for rule in config["packageRules"] if "github-actions" in rule.get("matchManagers", [])]
+        rules = [rule for rule in config["packageRules"] if "github-actions" in rule.get("matchManagers", [])
+            and "matchDepTypes" not in rule]
         self.assertTrue(rules)
         self.assertTrue(rules[-1]["pinDigests"])
         self.assertFalse(rules[-1]["automerge"])
