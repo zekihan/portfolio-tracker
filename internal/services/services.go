@@ -310,6 +310,12 @@ func (service *SnapshotService) CreateSnapshot(ctx context.Context) error {
 		ctx = db.WithPortfolioGeneration(ctx, generation)
 	}
 
+	if _, owner := db.SnapshotClaim(ctx); owner != "" {
+		// The hourly interval exceeds the quote TTL. Give expired quotes one
+		// shared wait window, leaving time to value the rest of the portfolio.
+		ctx = price.WithSnapshotRefreshDeadline(ctx, time.Now().Add(valuationBudget/2))
+	}
+
 	// History records current positions, so target estimates must not introduce
 	// FX requirements, quality flags, or normalization failures.
 	holdings, fxQuote, eurQuote, err := service.holdingSvc.getValuations(

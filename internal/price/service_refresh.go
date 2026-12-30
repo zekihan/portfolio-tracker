@@ -203,7 +203,7 @@ func (service *Service) coalescedPrice(
 	state.gate.RUnlock()
 
 	if background {
-		return refreshingQuote(cached, err)
+		return refreshingQuote(ctx, flight, cached, err)
 	}
 
 	if err != nil {
@@ -213,8 +213,37 @@ func (service *Service) coalescedPrice(
 	return service.waitForFlight(ctx, flight, waiter)
 }
 
-// A cold background request has no quote yet; its shared flight owns the refresh.
-func refreshingQuote(cached *models.PriceCacheEntry, err error) (models.Price, error) {
+type snapshotRefreshDeadlineKey struct{}
+
+// WithSnapshotRefreshDeadline lets scheduled valuations wait for background
+// refreshes without extending the deadline for each successive quote.
+func WithSnapshotRefreshDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, snapshotRefreshDeadlineKey{}, deadline)
+}
+
+func refreshingQuote(
+	ctx context.Context,
+	flight *priceFlight,
+	cached *models.PriceCacheEntry,
+	err error,
+) (models.Price, error) {
+	deadline, scheduled := ctx.Value(snapshotRefreshDeadlineKey{}).(time.Time)
+	if wait := time.Until(deadline); scheduled && err == nil && wait > 0 {
+		select {
+		case <-ctx.Done():
+		case <-flight.done:
+			if ctx.Err() == nil {
+				return flight.quote, flight.err
+			}
+		case <-time.After(wait):
+			// The shared refresh can still populate the cache for later reads.
+		}
+
+		if ctx.Err() != nil {
+			return models.Price{}, wrapOperationError("getPrice", ctx.Err())
+		}
+	}
+
 	if cached == nil {
 		return models.Price{}, err
 	}
