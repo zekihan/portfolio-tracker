@@ -1511,6 +1511,17 @@ function sourceRefreshHarness() {
   };
 }
 
+test('source and pull refresh request rates for the temporary euro display', async () => {
+  const h = sourceRefreshHarness();
+  h.app.state().displayCurrency = 'EUR';
+  h.click(h.refresh);
+  assert.equal(h.pending[0].url, '/api/sources/refresh?currency=EUR');
+  await h.respond(0);
+  h.gesture();
+  assert.equal(h.pending[1].url, '/api/sources/refresh?currency=EUR');
+  await h.respond(1);
+});
+
 test('source refresh preserves mapping drafts made before or during refresh', async () => {
   for (const timing of ['before', 'during']) {
     const h = sourceRefreshHarness();

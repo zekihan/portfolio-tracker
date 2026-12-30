@@ -248,6 +248,11 @@ const PortfolioApp = (function() {
     });
   }
 
+  function priceRefreshURL() {
+    const currency = savedDisplayCurrency ?? state.displayCurrency;
+    return currency === 'EUR' ? '/api/sources/refresh?currency=EUR' : '/api/sources/refresh';
+  }
+
   function initSources() {
     const page = document.querySelector('.sources-page');
     if (!page) return;
@@ -285,7 +290,7 @@ const PortfolioApp = (function() {
       }
       try {
         if (refresh) {
-          await request('/api/sources/refresh', 'POST');
+          await request(priceRefreshURL(), 'POST');
           if (!sourceDraftsPending() && !sourceRequestsPending && !currencyUpdateActive) reloadWithSavedCurrency();
           else showToast('Prices refreshed. Finish any pending changes before refreshing the page.', 'info');
           return;
@@ -1878,7 +1883,7 @@ const PortfolioApp = (function() {
       refreshing = true;
       priceRefreshActive = true;
       showToast('Refreshing prices...', 'info');
-      fetch('/api/sources/refresh', { method: 'POST', headers: portfolioHeaders() }).then(response => {
+      fetch(priceRefreshURL(), { method: 'POST', headers: portfolioHeaders() }).then(response => {
         if (!response.ok) throw new Error(portfolioErrorMessage(response, 'Price refresh failed'));
         // The user may have opened an editor while the refresh was in flight.
         if (!editing()) reloadWithSavedCurrency();

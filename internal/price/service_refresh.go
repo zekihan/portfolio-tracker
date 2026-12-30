@@ -466,7 +466,11 @@ func (service *Service) runFlight(
 	}
 }
 
-func (service *Service) refreshHoldings(ctx context.Context, holdings []models.Holding) error {
+func (service *Service) refreshHoldings(
+	ctx context.Context,
+	holdings []models.Holding,
+	displayCurrency string,
+) error {
 	ctx = context.WithValue(ctx, metadataRefreshKey{}, time.Now().UTC())
 	keys := make([]refreshKey, 0, len(holdings))
 	seen := make(map[refreshKey]bool)
@@ -529,7 +533,7 @@ func (service *Service) refreshHoldings(ctx context.Context, holdings []models.H
 
 	return errors.Join(
 		errors.Join(failures...),
-		service.refreshHoldingsFX(ctx, holdings, quotes),
+		service.refreshHoldingsFX(ctx, holdings, quotes, displayCurrency),
 		ctx.Err(),
 	)
 }
@@ -696,13 +700,15 @@ func (service *Service) refreshHoldingsFX(
 	ctx context.Context,
 	holdings []models.Holding,
 	quotes []models.Price,
+	displayCurrency string,
 ) error {
 	currency, err := db.GetSettingContext(ctx, service.db, "display_currency")
 	if err != nil {
 		return wrapOperationError("refreshHoldingsFX", err)
 	}
 
-	needsUSD, needsEUR := false, currency == currencyEUR
+	needsUSD := displayCurrency != ""
+	needsEUR := currency == currencyEUR || displayCurrency == currencyEUR
 
 	for index := range holdings {
 		holding := &holdings[index]
