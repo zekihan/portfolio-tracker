@@ -2029,15 +2029,23 @@ window.PortfolioApp = PortfolioApp;
       const response = await fetch('/api/settings/backup', {
         method: 'POST', headers: portfolioHeaders()
       });
-      if (!response.ok) throw new Error(`Backup failed: HTTP ${response.status}`);
-      downloadURL = window.URL.createObjectURL(await response.blob());
+      if (response.status !== 200) throw new Error(`Backup failed: HTTP ${response.status}`);
+      const backup = await response.blob();
+      // A proxy can return a successful HTML page instead of the SQLite attachment.
+      const signature = 'SQLite format 3\0';
+      const minPageSize = 512;
+      if (backup.size < minPageSize || backup.size % minPageSize !== 0 ||
+          await backup.slice(0, signature.length).text() !== signature) {
+        throw new Error('Backup failed. Expected a SQLite database. Check your session and try again.');
+      }
+      downloadURL = window.URL.createObjectURL(backup);
       link = document.createElement('a');
       link.href = downloadURL;
       const disposition = response.headers.get('Content-Disposition') || '';
       link.download = /filename="(portfolio-backup-[0-9-]+\.db)"/.exec(disposition)?.[1] || 'portfolio-backup.db';
       document.body.appendChild(link);
       link.click();
-      status.textContent = 'Backup downloaded.';
+      status.textContent = 'Backup download started.';
     } catch (err) {
       status.textContent = err.message;
     } finally {

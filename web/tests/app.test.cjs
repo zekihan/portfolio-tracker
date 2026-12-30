@@ -2056,6 +2056,45 @@ test('EUR currency save preserves URL filters and fragment', async () => {
   assert.equal(destination, 'https://portfolio.test/holdings?basket=one&currency=EUR#cash');
 });
 
+function backupResponse(status = 200, size = 512) {
+  const bytes = new Uint8Array(size);
+  new TextEncoder().encodeInto('SQLite format 3\0', bytes);
+  return new Response(bytes, {
+    status,
+    headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="portfolio-backup-20261025-120000.db"' }
+  });
+}
+
+test('backup download rejects sign-in pages, empty and partial responses and permits retry', async () => {
+  const button = element();
+  const status = element();
+  const h = loadApp({ 'download-backup': button, 'backup-status': status });
+  const downloads = [];
+  h.window.URL = { createObjectURL: () => 'blob:fixture', revokeObjectURL() {} };
+  h.document.createElement = () => ({ click() { downloads.push(this.download); }, remove() {} });
+  h.document.body.appendChild = () => {};
+  const event = { target: { closest: selector => selector === '#download-backup' ? button : null } };
+  for (const invalid of [
+    new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } }),
+    new Response(null, { status: 204 }),
+    backupResponse(206),
+    backupResponse(200, 513),
+    new Response('SQLite format 3\0'),
+    new Response(new Uint8Array(512), { headers: { 'Content-Type': 'application/octet-stream' } })
+  ]) {
+    h.dispatch('click', event);
+    h.pending.at(-1).resolve(invalid);
+    await flush();
+    assert.deepEqual(downloads, []);
+    assert.match(status.textContent, /Backup failed/);
+    assert.equal(button.disabled, false);
+  }
+  h.dispatch('click', event);
+  h.pending.at(-1).resolve(backupResponse());
+  await flush();
+  assert.deepEqual(downloads, ['portfolio-backup-20261025-120000.db']);
+});
+
 test('backup download uses protected POST and suppresses concurrent clicks', async () => {
   const button = element();
   const status = element();
@@ -2074,7 +2113,7 @@ test('backup download uses protected POST and suppresses concurrent clicks', asy
   assert.equal(h.pending[0].options.method, 'POST');
   assert.equal(h.pending[0].options.headers['X-Portfolio-Action'], '1');
   assert.equal(button.disabled, true);
-  h.pending[0].resolve({ ok: true, blob: async () => ({}), headers: { get: () => 'attachment; filename="portfolio-backup-20261025-120000.db"' } });
+  h.pending[0].resolve(backupResponse());
   await flush();
   assert.equal(link.download, 'portfolio-backup-20261025-120000.db');
   assert.equal(link.clicked, true);
