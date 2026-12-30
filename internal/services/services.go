@@ -407,21 +407,34 @@ func (service *SnapshotService) CreateSnapshot(ctx context.Context) error {
 	})
 }
 
-// SQLite parses ISO timestamps directly; older drivers wrote Go time.String values.
-// Normalize comma fractional seconds accepted by Go before SQLite date parsing.
-// The fallback extracts their numeric offset and ignores the redundant zone label.
+const snapshotColumns = `id, timestamp, created_at, holdings_json, total_value_try, total_value_usd,
+ usd_try_rate, total_value_eur, eur_try_rate, stale_count, failed_count`
+
+// Compare fixed-width UTC timestamps. SQLite's date functions only retain
+// milliseconds, so convert the whole seconds and pad the original fraction
+// separately. The driver also accepts unpadded hours, comma fractions and
+// legacy Go timestamps with a numeric offset followed by a zone label.
 const snapshotTimeCTE = `WITH snapshot_times AS (
- SELECT id, timestamp, created_at, holdings_json, total_value_try, total_value_usd,
- usd_try_rate, total_value_eur, eur_try_rate, stale_count, failed_count,
- replace(timestamp, ',', '.') AS normalized_timestamp,
- instr(substr(timestamp, 12), ' ') + 11 AS zone_at FROM snapshots
+ SELECT ` + snapshotColumns + `,
+ CASE WHEN substr(timestamp, 13, 1) = ':' THEN substr(timestamp, 1, 11) || '0' || substr(timestamp, 12)
+      ELSE timestamp END AS stamp FROM snapshots
+), snapshot_parts AS (
+ SELECT ` + snapshotColumns + `, stamp, instr(substr(stamp, 12), ' ') + 11 AS zone_at,
+ CASE WHEN substr(stamp, 20, 1) IN ('.', ',') THEN substr(stamp, 21, 9) ELSE '' END AS fraction
+ FROM snapshot_times
 ), ordered_snapshots AS (
- SELECT id, timestamp, created_at, holdings_json, total_value_try, total_value_usd,
- usd_try_rate, total_value_eur, eur_try_rate, stale_count, failed_count,
- COALESCE(julianday(normalized_timestamp), julianday(
-  substr(normalized_timestamp, 1, zone_at - 1) || substr(normalized_timestamp, zone_at + 1, 3) || ':' ||
-  substr(normalized_timestamp, zone_at + 4, 2))) AS instant FROM snapshot_times
+ SELECT ` + snapshotColumns + `,
+ datetime(substr(stamp, 1, 19) || CASE
+   WHEN zone_at > 11 THEN substr(stamp, zone_at + 1, 3) || ':' || substr(stamp, zone_at + 4, 2)
+   WHEN length(stamp) > 19 AND substr(stamp, -6, 1) IN ('+', '-') THEN substr(stamp, -6)
+   ELSE '' END) || '.' ||
+ substr(substr(fraction, 1, length(fraction) - length(ltrim(fraction, '0123456789'))) ||
+        '000000000', 1, 9) AS instant FROM snapshot_parts
 ) `
+
+func snapshotCutoff(days int) string {
+	return time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02 15:04:05.000000000")
+}
 
 func (service *SnapshotService) GetSnapshots(
 	ctx context.Context,
@@ -432,12 +445,11 @@ func (service *SnapshotService) GetSnapshots(
 	err := service.db.SelectContext(
 		ctx,
 		&snapshots,
-		snapshotTimeCTE+`SELECT timestamp, created_at, holdings_json, id, total_value_try, total_value_usd,
-usd_try_rate, total_value_eur, eur_try_rate, stale_count, failed_count
-FROM ordered_snapshots WHERE (? = 0 OR instant >= julianday(?))
+		snapshotTimeCTE+`SELECT `+snapshotColumns+`
+FROM ordered_snapshots WHERE (? = 0 OR instant >= ?)
          ORDER BY instant DESC, id DESC LIMIT ? OFFSET ?`,
 		days,
-		time.Now().UTC().AddDate(0, 0, -days),
+		snapshotCutoff(days),
 		limit,
 		offset,
 	)
@@ -449,8 +461,6 @@ func (service *SnapshotService) GetSnapshotsForChart(
 	ctx context.Context,
 	days int,
 ) ([]ChartPoint, error) {
-	cutoff := time.Now().UTC().AddDate(0, 0, -days)
-
 	var snapshots []models.Snapshot
 
 	err := service.db.SelectContext(
@@ -458,8 +468,8 @@ func (service *SnapshotService) GetSnapshotsForChart(
 		&snapshots,
 		snapshotTimeCTE+`SELECT timestamp, total_value_try, total_value_usd,
 usd_try_rate, total_value_eur, eur_try_rate, stale_count, failed_count
-FROM ordered_snapshots WHERE instant >= julianday(?) ORDER BY instant, id`,
-		cutoff,
+FROM ordered_snapshots WHERE instant >= ? ORDER BY instant, id`,
+		snapshotCutoff(days),
 	)
 	if err != nil {
 		return nil, wrapOperationError("GetSnapshotsForChart", err)
@@ -487,11 +497,9 @@ func (service *SnapshotService) GetHoldingHistory(
 	ctx context.Context,
 	holdingID, days int,
 ) ([]HoldingHistoryPoint, error) {
-	cutoff := time.Now().UTC().AddDate(0, 0, -days)
-
 	rows, err := service.db.QueryxContext(ctx,
 		snapshotTimeCTE+`SELECT timestamp, holdings_json FROM ordered_snapshots
-WHERE instant >= julianday(?) ORDER BY instant, id`, cutoff)
+WHERE instant >= ? ORDER BY instant, id`, snapshotCutoff(days))
 	if err != nil {
 		return nil, wrapOperationError("GetHoldingHistory", err)
 	}
