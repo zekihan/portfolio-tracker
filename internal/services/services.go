@@ -304,6 +304,12 @@ func (service *SnapshotService) CreateSnapshot(ctx context.Context) error {
 		return wrapOperationError("CreateSnapshot", err)
 	}
 
+	// A later lookup (including optional FX) must not adopt the replacement
+	// portfolio's generation and refill its cache with work from this snapshot.
+	if _, bound := db.PortfolioGeneration(ctx); !bound {
+		ctx = db.WithPortfolioGeneration(ctx, generation)
+	}
+
 	// History records current positions, so target estimates must not introduce
 	// FX requirements, quality flags, or normalization failures.
 	holdings, fxQuote, eurQuote, err := service.holdingSvc.getValuations(

@@ -52,6 +52,81 @@ func TestSnapshotCannotOutliveDataReplacement(t *testing.T) {
 	}
 }
 
+func TestSupersededSnapshotCannotRefillClearedCache(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "portfolio.db")
+	database := openSnapshotDatabase(t, path)
+	other := openSnapshotDatabase(t, path)
+
+	// Start with a fresh USD rate, so the holding quote blocks before the
+	// snapshot's optional EUR lookup has started.
+	_, err := database.ExecContext(t.Context(), `INSERT INTO price_cache
+(provider, instrument_id, price, currency, source, expires_at)
+VALUES ('Frankfurter', 'USD', 40, 'TRY', 'fixture', datetime('now', '+1 hour'));
+INSERT INTO holdings (name, asset_type, quantity, price_provider, instrument_id)
+VALUES ('Example reserve', 'Cash', 2, 'Frankfurter', 'GBP')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	getter := &snapshotBlockedFX{entered: make(chan struct{}), release: make(chan struct{})}
+	registry := price.NewRegistry()
+	registry.Register(getter)
+	prices := price.NewService(database, registry)
+
+	t.Cleanup(func() { _ = prices.Close() })
+
+	snapshots := NewSnapshotService(database, prices, NewHoldingService(database, prices))
+
+	done := make(chan error, 1)
+	go func() { done <- snapshots.CreateSnapshot(t.Context()) }()
+
+	select {
+	case <-getter.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("snapshot did not reach holding quote")
+	}
+
+	err = NewSettingsService(other).ClearAllData(t.Context())
+
+	close(getter.release)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertSnapshotSuperseded(t, database, done)
+
+	var count int
+
+	err = database.GetContext(t.Context(), &count, "SELECT COUNT(*) FROM price_cache")
+	if err != nil || count != 0 {
+		t.Fatalf("price cache after clear and obsolete snapshot = %d rows, %v", count, err)
+	}
+}
+
+func TestSnapshotPreservesCallerGeneration(t *testing.T) {
+	t.Parallel()
+	database := valuationDatabase(t)
+	registry := price.NewRegistry()
+	registry.Register(unavailableEURGetter{})
+	prices := price.NewService(database, registry)
+
+	t.Cleanup(func() { _ = prices.Close() })
+
+	_, err := database.ExecContext(t.Context(), "UPDATE snapshot_state SET generation = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapshots := NewSnapshotService(database, prices, NewHoldingService(database, prices))
+
+	err = snapshots.CreateSnapshot(db.WithPortfolioGeneration(t.Context(), 0))
+	if !errors.Is(err, db.ErrPortfolioChanged) {
+		t.Fatalf("snapshot with obsolete generation = %v", err)
+	}
+}
+
 func runSnapshotReplacement(t *testing.T, operation string) {
 	t.Helper()
 	t.Parallel()
