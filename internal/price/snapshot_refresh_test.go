@@ -62,3 +62,36 @@ func TestSnapshotRefreshCanUseFreshFallback(t *testing.T) {
 		t.Fatalf("FX after primary failure = %+v, %v", quote, err)
 	}
 }
+
+func TestSnapshotRefreshKeepsCachedRateOnWriteFailure(t *testing.T) {
+	t.Parallel()
+
+	primary := &regressionFXGetter{name: "Frankfurter", ttl: time.Minute}
+	service := newRefreshTestService(t, primary)
+	seedRecoveryFX(t, service, primary.Name(), "USD", 30, time.Hour)
+
+	_, err := service.db.ExecContext(t.Context(), `CREATE TRIGGER reject_cache_write
+ BEFORE UPDATE ON price_cache BEGIN SELECT RAISE(ABORT, 'cache write rejected'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := WithSnapshotRefreshDeadline(t.Context(), time.Now().Add(time.Second))
+
+	quote, err := service.GetUSDTTRYQuote(ctx)
+	if err != nil || quote.Value != 30 || !quote.IsStale || !quote.IsFailed || quote.Error == nil {
+		t.Fatalf("expected the last rate with failure metadata, got %+v, %v", quote, err)
+	}
+}
+
+func TestSnapshotRefreshCannotReuseSupersededQuote(t *testing.T) {
+	t.Parallel()
+	ctx := WithSnapshotRefreshDeadline(t.Context(), time.Now().Add(time.Minute))
+	flight := &priceFlight{done: make(chan struct{}), err: errQuoteSuperseded}
+	close(flight.done)
+
+	quote, err := refreshingQuote(ctx, flight, &models.PriceCacheEntry{Price: 10}, nil)
+	if !errors.Is(err, errQuoteSuperseded) || quote.Value != 0 {
+		t.Fatalf("superseded refresh returned %+v, %v", quote, err)
+	}
+}

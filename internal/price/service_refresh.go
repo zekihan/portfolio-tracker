@@ -232,9 +232,11 @@ func refreshingQuote(
 		select {
 		case <-ctx.Done():
 		case <-flight.done:
-			if ctx.Err() == nil {
-				return flight.quote, flight.err
+			if ctx.Err() == nil && flight.err == nil {
+				return flight.quote, nil
 			}
+
+			err = flight.err
 		case <-time.After(wait):
 			// The shared refresh can still populate the cache for later reads.
 		}
@@ -244,17 +246,15 @@ func refreshingQuote(
 		}
 	}
 
-	if cached == nil {
+	if cached == nil || errors.Is(err, errQuoteSuperseded) {
 		return models.Price{}, err
 	}
 
-	quote := cachedQuote(cached, true)
 	if err != nil {
-		quote.IsFailed = true
-		quote.Error = err
+		return failedCachedQuote(cached, err)
 	}
 
-	return quote, nil
+	return cachedQuote(cached, true), nil
 }
 
 func (service *Service) waitForFlight(
