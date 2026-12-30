@@ -1968,6 +1968,93 @@ test('pull guards preserve successful restore and destructive clear navigation',
   }
 });
 
+function signInPage() {
+  return new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+test('a sign-in page keeps the holding form and create key available for retry', async () => {
+  const h = holdingMutationHarness();
+  const form = h.openForm('0');
+  form.elements[0].value = 'Test holding';
+  h.submit(form);
+  h.pending[0].resolve(signInPage()); await flush(); h.runTimers();
+  assert.equal(h.currentModal?.form, form);
+  assert.equal(form.elements[0].value, 'Test holding');
+  assert.match(form.error.textContent, /session/);
+  assert.equal(h.reloads, 0);
+  h.submit(form);
+  assert.equal(h.pending[1].options.headers['Idempotency-Key'], h.pending[0].options.headers['Idempotency-Key']);
+  h.pending[1].resolve({ ok: true }); await flush();
+  assert.equal(h.currentModal, null);
+});
+
+test('a sign-in page keeps an inline draft without changing the saved value', async () => {
+  const h = inlineRaceHarness();
+  const edit = h.edit();
+  h.save(edit, '15');
+  h.pending[0].resolve(signInPage()); await flush(); h.runTimers();
+  assert.equal(edit.td.dataset.sortValue, '10');
+  assert.equal(edit.td.children[0], edit.input);
+  assert.equal(edit.input.value, '15');
+  assert.equal(edit.input.readOnly, false);
+  assert.equal(h.reloads, 0);
+  h.save(edit, '15');
+  h.pending[1].resolve({ ok: true }); await flush();
+  assert.equal(edit.td.dataset.sortValue, '15');
+});
+
+test('a sign-in page does not confirm an HTMX holding deletion', () => {
+  const h = holdingMutationHarness();
+  const request = h.startDelete();
+  request.xhr.getResponseHeader = name => signInPage().headers.get(name);
+  h.endDelete(request); h.runTimers();
+  assert.equal(h.reloads, 0);
+  assert.match(h.notice.children[0].innerHTML, /session/);
+});
+
+test('a sign-in page keeps history visible until deletion can be reconciled', async () => {
+  for (const all of [false, true]) {
+    const h = historyApp();
+    respond(h.requests()[0], 2); await flush();
+    await confirmDelete(h, all);
+    deleteRequests(h)[0].resolve(signInPage()); await flush();
+    assert.equal(h.elements['snapshots-tbody'].children.length, 2);
+    assert.match(h.elements['history-delete-status'].textContent, /Unable to confirm deletion/);
+    respond(h.requests()[1], 2); await flush();
+    assert.equal(h.elements['clear-history'].disabled, false);
+  }
+});
+
+test('a sign-in page does not confirm a source save or discard its draft on refresh', async () => {
+  const h = sourceRefreshHarness();
+  h.input.value = 'TEST';
+  h.click(h.save);
+  h.pending[0].resolve(signInPage()); await flush();
+  h.click(h.refresh); await h.respond(1);
+  assert.equal(h.reloads(), 0);
+  h.click(h.save); await h.respond(2);
+  h.gesture();
+  h.pending[3].resolve(signInPage()); await flush();
+  assert.equal(h.reloads(), 0);
+  h.click(h.refresh); await h.respond(4);
+  assert.equal(h.reloads(), 1);
+});
+
+test('a sign-in page does not change currency or theme preferences', async () => {
+  const theme = element('system');
+  const h = loadApp({ 'dark-mode': theme });
+  h.app.initDisplaySettings();
+  let destination;
+  h.window.location.assign = value => { destination = value; };
+  h.app.saveDisplayCurrency('EUR');
+  h.pending[0].resolve(signInPage()); await flush();
+  assert.equal(destination, undefined);
+  theme.value = 'dark'; theme.change();
+  h.pending[1].resolve(signInPage()); await flush();
+  assert.equal(theme.value, 'system');
+  assert.equal(theme.disabled, false);
+});
+
 test('a sign-in page does not confirm a reset or advance the offline generation', async () => {
   for (const operation of ['restore', 'clear-all']) {
     const h = settingsPullHarness('4');
@@ -1987,7 +2074,7 @@ test('a sign-in page does not confirm a reset or advance the offline generation'
       h.elements['confirm-action'].dismiss('confirm'); await flush();
     }
     h.pending.find(request => request.url === '/api/settings/' + operation)
-      .resolve(new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } }));
+      .resolve(signInPage());
     await flush();
     assert.equal(navigated, false, operation);
     assert.equal(storage.has('portfolio-offline-min-generation'), false, operation);
