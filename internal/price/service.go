@@ -79,8 +79,18 @@ func (service *Service) GetEURTRYRate(ctx context.Context) (float64, error) {
 }
 
 func (service *Service) RefreshAll(ctx context.Context, holdings []models.Holding) error {
+	return service.RefreshAllForDisplay(ctx, holdings, "")
+}
+
+// RefreshAllForDisplay also populates the rates needed by cache-only valuation
+// pages, including when a new or cleared portfolio has no holdings.
+func (service *Service) RefreshAllForDisplay(
+	ctx context.Context,
+	holdings []models.Holding,
+	displayCurrency string,
+) error {
 	_, hasPrecondition := db.PortfolioGeneration(ctx)
-	if !holdingsNeedRefresh(holdings) && !hasPrecondition {
+	if displayCurrency == "" && !holdingsNeedRefresh(holdings) && !hasPrecondition {
 		return wrapOperationError("RefreshAll", ctx.Err())
 	}
 
@@ -89,7 +99,7 @@ func (service *Service) RefreshAll(ctx context.Context, holdings []models.Holdin
 		return err
 	}
 
-	err = service.refreshHoldings(ctx, holdings)
+	err = service.refreshHoldings(ctx, holdings, displayCurrency)
 
 	return service.recheckClientQuoteGeneration(ctx, err)
 }

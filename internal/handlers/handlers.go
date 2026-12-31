@@ -709,6 +709,11 @@ func (handler *Handler) testProvider(writer http.ResponseWriter, request *http.R
 
 func (handler *Handler) refreshPrices(writer http.ResponseWriter, request *http.Request,
 ) {
+	displayCurrency, valid := apiDisplayCurrency(writer, request)
+	if !valid {
+		return
+	}
+
 	requestCtx := request.Context()
 
 	holdings, err := handler.holdingSvc.GetAll(requestCtx)
@@ -718,7 +723,7 @@ func (handler *Handler) refreshPrices(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	err = handler.priceSvc.RefreshAll(requestCtx, holdings)
+	err = handler.priceSvc.RefreshAllForDisplay(requestCtx, holdings, displayCurrency)
 	if err != nil {
 		respondInternalError(writer, request, err)
 

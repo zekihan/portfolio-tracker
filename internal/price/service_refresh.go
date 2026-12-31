@@ -203,7 +203,7 @@ func (service *Service) coalescedPrice(
 	state.gate.RUnlock()
 
 	if background {
-		return refreshingQuote(cached, err)
+		return refreshingQuote(ctx, flight, cached, err)
 	}
 
 	if err != nil {
@@ -213,19 +213,48 @@ func (service *Service) coalescedPrice(
 	return service.waitForFlight(ctx, flight, waiter)
 }
 
-// A cold background request has no quote yet; its shared flight owns the refresh.
-func refreshingQuote(cached *models.PriceCacheEntry, err error) (models.Price, error) {
-	if cached == nil {
+type snapshotRefreshDeadlineKey struct{}
+
+// WithSnapshotRefreshDeadline lets scheduled valuations wait for background
+// refreshes without extending the deadline for each successive quote.
+func WithSnapshotRefreshDeadline(ctx context.Context, deadline time.Time) context.Context {
+	return context.WithValue(ctx, snapshotRefreshDeadlineKey{}, deadline)
+}
+
+func refreshingQuote(
+	ctx context.Context,
+	flight *priceFlight,
+	cached *models.PriceCacheEntry,
+	err error,
+) (models.Price, error) {
+	deadline, scheduled := ctx.Value(snapshotRefreshDeadlineKey{}).(time.Time)
+	if wait := time.Until(deadline); scheduled && err == nil && wait > 0 {
+		select {
+		case <-ctx.Done():
+		case <-flight.done:
+			if ctx.Err() == nil && flight.err == nil {
+				return flight.quote, nil
+			}
+
+			err = flight.err
+		case <-time.After(wait):
+			// The shared refresh can still populate the cache for later reads.
+		}
+
+		if ctx.Err() != nil {
+			return models.Price{}, wrapOperationError("getPrice", ctx.Err())
+		}
+	}
+
+	if cached == nil || errors.Is(err, errQuoteSuperseded) {
 		return models.Price{}, err
 	}
 
-	quote := cachedQuote(cached, true)
 	if err != nil {
-		quote.IsFailed = true
-		quote.Error = err
+		return failedCachedQuote(cached, err)
 	}
 
-	return quote, nil
+	return cachedQuote(cached, true), nil
 }
 
 func (service *Service) waitForFlight(
@@ -437,7 +466,11 @@ func (service *Service) runFlight(
 	}
 }
 
-func (service *Service) refreshHoldings(ctx context.Context, holdings []models.Holding) error {
+func (service *Service) refreshHoldings(
+	ctx context.Context,
+	holdings []models.Holding,
+	displayCurrency string,
+) error {
 	ctx = context.WithValue(ctx, metadataRefreshKey{}, time.Now().UTC())
 	keys := make([]refreshKey, 0, len(holdings))
 	seen := make(map[refreshKey]bool)
@@ -500,7 +533,7 @@ func (service *Service) refreshHoldings(ctx context.Context, holdings []models.H
 
 	return errors.Join(
 		errors.Join(failures...),
-		service.refreshHoldingsFX(ctx, holdings, quotes),
+		service.refreshHoldingsFX(ctx, holdings, quotes, displayCurrency),
 		ctx.Err(),
 	)
 }
@@ -667,13 +700,15 @@ func (service *Service) refreshHoldingsFX(
 	ctx context.Context,
 	holdings []models.Holding,
 	quotes []models.Price,
+	displayCurrency string,
 ) error {
 	currency, err := db.GetSettingContext(ctx, service.db, "display_currency")
 	if err != nil {
 		return wrapOperationError("refreshHoldingsFX", err)
 	}
 
-	needsUSD, needsEUR := false, currency == currencyEUR
+	needsUSD := displayCurrency != ""
+	needsEUR := currency == currencyEUR || displayCurrency == currencyEUR
 
 	for index := range holdings {
 		holding := &holdings[index]

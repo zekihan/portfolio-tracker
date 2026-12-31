@@ -50,6 +50,22 @@ function portfolioErrorMessage(response, fallback) {
     'Portfolio changed or this page is out of date. Keep any unsaved edits, then reload before trying again.' : fallback;
 }
 
+// Writes return JSON or an empty body. A sign-in page can also have status 200.
+const unconfirmedActionMessage = 'Unable to confirm the request. Check your session and try again.';
+function isHTMLResponse(response) {
+  const type = response.headers?.get?.('Content-Type') ?? response.getResponseHeader?.('Content-Type');
+  return ['text/html', 'application/xhtml+xml'].includes(type?.split(';')[0].trim().toLowerCase());
+}
+
+async function fetchPortfolioAction(url, options) {
+  const response = await fetch(url, options);
+  if (response.ok && isHTMLResponse(response)) {
+    const error = new Error(unconfirmedActionMessage);
+    error.unconfirmed = true;
+    throw error;
+  }
+  return response;
+}
 
 // Send HTMX request bodies as JSON: the API handlers only accept application/json.
 if (window.htmx) {
@@ -232,7 +248,7 @@ const PortfolioApp = (function() {
       theme.disabled = true;
       settingsWritesPending++;
       try {
-        const response = await fetch('/api/settings/dark-mode', {
+        const response = await fetchPortfolioAction('/api/settings/dark-mode', {
           method: 'PATCH', headers: portfolioHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ mode: theme.value })
         });
@@ -248,12 +264,17 @@ const PortfolioApp = (function() {
     });
   }
 
+  function priceRefreshURL() {
+    const currency = savedDisplayCurrency ?? state.displayCurrency;
+    return currency === 'EUR' ? '/api/sources/refresh?currency=EUR' : '/api/sources/refresh';
+  }
+
   function initSources() {
     const page = document.querySelector('.sources-page');
     if (!page) return;
     page.querySelectorAll('.provider-select, .instrument-input').forEach(control => sourceBaselines.set(control, control.value));
     async function request(url, method, data) {
-      const response = await fetch(url, {
+      const response = await fetchPortfolioAction(url, {
         method, headers: portfolioHeaders({ 'Content-Type': 'application/json' }),
         ...(data ? { body: JSON.stringify(data) } : {})
       });
@@ -285,7 +306,7 @@ const PortfolioApp = (function() {
       }
       try {
         if (refresh) {
-          await request('/api/sources/refresh', 'POST');
+          await request(priceRefreshURL(), 'POST');
           if (!sourceDraftsPending() && !sourceRequestsPending && !currencyUpdateActive) reloadWithSavedCurrency();
           else showToast('Prices refreshed. Finish any pending changes before refreshing the page.', 'info');
           return;
@@ -430,7 +451,7 @@ const PortfolioApp = (function() {
     controls.forEach(control => { control.disabled = true; });
     let navigating = false;
     try {
-      const response = await fetch('/api/settings/currency', {
+      const response = await fetchPortfolioAction('/api/settings/currency', {
         method: 'PATCH', headers: portfolioHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ currency })
       });
@@ -987,7 +1008,7 @@ const PortfolioApp = (function() {
         snapshotLoading = false;
         document.getElementById('snapshots-tbody').setAttribute('aria-busy', 'false');
         deleteStatus.textContent = all ? 'Clearing history…' : 'Deleting snapshot…';
-        const response = await fetch(all ? '/api/history/snapshots' : `/api/history/snapshots/${snapshot.id}`, {
+        const response = await fetchPortfolioAction(all ? '/api/history/snapshots' : `/api/history/snapshots/${snapshot.id}`, {
           method: 'DELETE', headers: portfolioHeaders(all ? { 'X-Clear-History-Confirm': 'clear-history' } : {})
         });
         if (!response.ok) throw new Error(portfolioErrorMessage(response, 'History was not deleted. Please try again.'));
@@ -1414,7 +1435,10 @@ const PortfolioApp = (function() {
       const config = event.detail.requestConfig || holdingHtmxRequests.get(event.detail.xhr);
       holdingHtmxRequests.delete(event.detail.xhr);
       if (!mutation(config)) return;
-      if (event.detail.successful) {
+      if (event.detail.successful && isHTMLResponse(event.detail.xhr)) {
+        holdingWriteFailed = true;
+        showToast(unconfirmedActionMessage, 'error');
+      } else if (event.detail.successful) {
         holdingRefreshNeeded = true;
         if (config.verb.toLowerCase() === 'delete') holdingDeleteSucceeded = true;
       } else holdingWriteFailed = true;
@@ -1556,7 +1580,7 @@ const PortfolioApp = (function() {
         const url = `/api/holdings/${holdingId}`;
         const data = { [field]: numericField ? Number(newValue) : newValue };
         
-        fetch(url, {
+        fetchPortfolioAction(url, {
           method: 'PATCH',
           headers: portfolioHeaders({ 'Content-Type': 'application/json', 'HX-Request': 'true' }),
           body: JSON.stringify(data)
@@ -1572,13 +1596,13 @@ const PortfolioApp = (function() {
           finish(formatDisplayValue(data[field], field, td.dataset.baseCurrency));
           holdingRefreshNeeded = true;
         }).catch(error => {
-          if (error.reloadRequired) {
-            // A stale page cannot submit this draft safely. Leave it available
-            // to copy or edit, and only discard it on an explicit Escape.
-            reloadRequired = true;
+          if (error.reloadRequired || error.unconfirmed) {
+            // Recoverable session errors can retry the draft. Stale portfolio
+            // versions can only keep the draft for copying before reload.
+            reloadRequired = Boolean(error.reloadRequired);
             finished = false;
             input.readOnly = false;
-            input.setAttribute('aria-label', `Edit ${field.replace(/_/g, ' ')} (reload required)`);
+            input.setAttribute('aria-label', `Edit ${field.replace(/_/g, ' ')}${reloadRequired ? ' (reload required)' : ''}`);
             td.removeAttribute('aria-busy');
           } else {
             finish();
@@ -1586,7 +1610,7 @@ const PortfolioApp = (function() {
           // Do not immediately navigate away from a failed save's feedback if
           // another save in the same editing session succeeded.
           holdingWriteFailed = true;
-          showToast(error.reloadRequired ? error.message : 'Unable to save this value. Please try again.', 'error');
+          showToast(error.reloadRequired || error.unconfirmed ? error.message : 'Unable to save this value. Please try again.', 'error');
         }).finally(() => {
           holdingWritesPending--;
           scheduleHoldingRefresh();
@@ -1769,7 +1793,7 @@ const PortfolioApp = (function() {
           headers['Idempotency-Key'] = form.dataset.createKey;
         }
         const url = manual ? `/api/holdings/${id}/manual-price` : `/api/holdings${id ? `/${id}` : ''}`;
-        const response = await fetch(url, {
+        const response = await fetchPortfolioAction(url, {
           method: clear ? 'DELETE' : manual || id ? 'PATCH' : 'POST',
           headers,
           ...(clear ? {} : { body: JSON.stringify(data) })
@@ -1878,7 +1902,7 @@ const PortfolioApp = (function() {
       refreshing = true;
       priceRefreshActive = true;
       showToast('Refreshing prices...', 'info');
-      fetch('/api/sources/refresh', { method: 'POST', headers: portfolioHeaders() }).then(response => {
+      fetchPortfolioAction(priceRefreshURL(), { method: 'POST', headers: portfolioHeaders() }).then(response => {
         if (!response.ok) throw new Error(portfolioErrorMessage(response, 'Price refresh failed'));
         // The user may have opened an editor while the refresh was in flight.
         if (!editing()) reloadWithSavedCurrency();
@@ -2024,15 +2048,23 @@ window.PortfolioApp = PortfolioApp;
       const response = await fetch('/api/settings/backup', {
         method: 'POST', headers: portfolioHeaders()
       });
-      if (!response.ok) throw new Error(`Backup failed: HTTP ${response.status}`);
-      downloadURL = window.URL.createObjectURL(await response.blob());
+      if (response.status !== 200) throw new Error(`Backup failed: HTTP ${response.status}`);
+      const backup = await response.blob();
+      // A proxy can return a successful HTML page instead of the SQLite attachment.
+      const signature = 'SQLite format 3\0';
+      const minPageSize = 512;
+      if (backup.size < minPageSize || backup.size % minPageSize !== 0 ||
+          await backup.slice(0, signature.length).text() !== signature) {
+        throw new Error('Backup failed. Expected a SQLite database. Check your session and try again.');
+      }
+      downloadURL = window.URL.createObjectURL(backup);
       link = document.createElement('a');
       link.href = downloadURL;
       const disposition = response.headers.get('Content-Disposition') || '';
       link.download = /filename="(portfolio-backup-[0-9-]+\.db)"/.exec(disposition)?.[1] || 'portfolio-backup.db';
       document.body.appendChild(link);
       link.click();
-      status.textContent = 'Backup downloaded.';
+      status.textContent = 'Backup download started.';
     } catch (err) {
       status.textContent = err.message;
     } finally {

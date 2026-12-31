@@ -82,9 +82,15 @@ pull to refresh, or the hourly snapshot job populates the cache. Page visits nev
 initiate provider requests. Internal snapshot lookups and explicit refreshes share
 in-flight work, with at
 most four upstream requests globally and one per provider. Valuation uses four
-workers and a shared 20-second budget. Pusula fund lists and Garanti shared
+workers and a shared 20-second budget. During the first 10 seconds of an hourly
+snapshot, expired quotes can wait for an in-flight refresh. After that shared
+window, pending refreshes leave the previous quotes marked stale. Only a fresh
+EUR rate is recorded in EUR history. Pusula fund lists and Garanti shared
 metadata use coalesced 15-minute caches. Explicit refresh bypasses quote-bearing
-metadata caches, refreshes the USD/TRY and EUR/TRY dependencies, and waits for results.
+metadata caches and waits for results. It refreshes USD/TRY even for an empty
+portfolio and EUR/TRY when holdings or the saved display currency require it.
+`POST /api/sources/refresh?currency=EUR` also refreshes EUR/TRY for a temporary
+euro view without changing the saved preference.
 Instrument-specific failures are negatively cached for 30 seconds for ordinary
 internal lookups, with bounded memory. Explicit refresh can retry immediately.
 Provider-wide failures retain the circuit breaker policy.
